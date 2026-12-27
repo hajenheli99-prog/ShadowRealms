@@ -1,6 +1,6 @@
 local Config = {}
 
-Config.DataStoreName = "ShadowRealms_PlayerData_v1"
+Config.DataStoreName = "ShadowRealms_PlayerData_v2"
 
 Config.Player = {
     StartingLevel = 1,
@@ -10,7 +10,7 @@ Config.Player = {
     HealthPerLevel = 12,
     StaminaPerLevel = 5,
     StaminaRegenPerSecond = 22,
-    StaminaRegenDelay = 1.0,
+    StaminaRegenDelay = 1,
 }
 
 Config.Combat = {
@@ -26,7 +26,7 @@ Config.Combat = {
 }
 
 Config.Enemies = {
-    Basic = {
+    Hollow = {
         Name = "Hollow",
         MaxHealth = 90,
         Damage = 14,
@@ -36,8 +36,9 @@ Config.Enemies = {
         WalkSpeed = 11,
         XPReward = 35,
         RespawnSeconds = 8,
+        Size = Vector3.new(2, 3, 2),
     },
-    Boss = {
+    AshenWarden = {
         Name = "The Ashen Warden",
         MaxHealth = 650,
         Damage = 26,
@@ -47,13 +48,8 @@ Config.Enemies = {
         WalkSpeed = 9,
         XPReward = 250,
         RespawnSeconds = 18,
+        Size = Vector3.new(4, 5, 3),
     },
-}
-
-Config.CheckpointNames = {
-    "Checkpoint_1",
-    "Checkpoint_2",
-    "Checkpoint_3",
 }
 
 return Config

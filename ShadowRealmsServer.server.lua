@@ -1,9 +1,10 @@
--- Shadow Realms: server-authoritative game systems.
+-- Shadow Realms server systems. All rewards, damage, and progression are server-owned.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local DataStoreService = game:GetService("DataStoreService")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
+local Debris = game:GetService("Debris")
 
 local Config = require(ReplicatedStorage:WaitForChild("ShadowRealms"):WaitForChild("Config"))
 local Store = DataStoreService:GetDataStore(Config.DataStoreName)
@@ -12,134 +13,85 @@ local remotes = ReplicatedStorage:FindFirstChild("ShadowRealmsRemotes") or Insta
 remotes.Name = "ShadowRealmsRemotes"
 remotes.Parent = ReplicatedStorage
 
-local function getRemote(name)
-    local remote = remotes:FindFirstChild(name) or Instance.new("RemoteEvent")
-    remote.Name = name
-    remote.Parent = remotes
-    return remote
+local function remote(name)
+    local item = remotes:FindFirstChild(name) or Instance.new("RemoteEvent")
+    item.Name = name
+    item.Parent = remotes
+    return item
 end
 
-local ActionRemote = getRemote("Action")
-local StateRemote = getRemote("State")
+local ActionRemote = remote("Action")
+local StateRemote = remote("State")
 
-local playerState = {}
-local enemyRecords = {}
-local lastSave = {}
+local states, enemies, saveClock = {}, {}, {}
+local function neededXP(level) return 100 + (level - 1) * 65 end
+local function maxHP(level) return Config.Player.BaseMaxHealth + (level - 1) * Config.Player.HealthPerLevel end
+local function maxSP(level) return Config.Player.BaseMaxStamina + (level - 1) * Config.Player.StaminaPerLevel end
 
-local function xpNeeded(level)
-    return 100 + (level - 1) * 65
-end
-
-local function maxHealthFor(level)
-    return Config.Player.BaseMaxHealth + (level - 1) * Config.Player.HealthPerLevel
-end
-
-local function maxStaminaFor(level)
-    return Config.Player.BaseMaxStamina + (level - 1) * Config.Player.StaminaPerLevel
-end
-
-local function sendState(player)
-    local state = playerState[player]
-    if not state then return end
+local function publish(player)
+    local s = states[player]
+    if not s then return end
     StateRemote:FireClient(player, {
-        level = state.level,
-        xp = state.xp,
-        xpNeeded = xpNeeded(state.level),
-        stamina = state.stamina,
-        maxStamina = maxStaminaFor(state.level),
-        health = state.humanoid and state.humanoid.Health or 0,
-        maxHealth = maxHealthFor(state.level),
-        checkpoint = state.checkpoint,
+        level = s.level, xp = s.xp, xpNeeded = neededXP(s.level),
+        stamina = s.stamina, maxStamina = maxSP(s.level),
+        health = s.humanoid and s.humanoid.Health or 0,
+        maxHealth = s.humanoid and s.humanoid.MaxHealth or maxHP(s.level),
+        checkpoint = s.checkpoint,
     })
 end
 
-local function applyLevelStats(player, refill)
-    local state = playerState[player]
-    if not state or not state.humanoid then return end
-    local humanoid = state.humanoid
-    local oldMax = humanoid.MaxHealth
-    humanoid.MaxHealth = maxHealthFor(state.level)
-    if refill then
-        humanoid.Health = humanoid.MaxHealth
-    elseif oldMax > 0 then
-        humanoid.Health = math.min(humanoid.MaxHealth, humanoid.Health + (humanoid.MaxHealth - oldMax))
-    end
-    state.stamina = math.min(state.stamina, maxStaminaFor(state.level))
+local function levelStats(player, refill)
+    local s = states[player]
+    if not s or not s.humanoid then return end
+    s.humanoid.MaxHealth = maxHP(s.level)
+    if refill then s.humanoid.Health = s.humanoid.MaxHealth end
+    s.stamina = math.min(s.stamina, maxSP(s.level))
 end
 
-local function awardXP(player, amount)
-    local state = playerState[player]
-    if not state then return end
-    state.xp += amount
-    while state.xp >= xpNeeded(state.level) do
-        state.xp -= xpNeeded(state.level)
-        state.level += 1
-        applyLevelStats(player, true)
+local function giveXP(player, amount)
+    local s = states[player]
+    if not s then return end
+    s.xp += amount
+    while s.xp >= neededXP(s.level) do
+        s.xp -= neededXP(s.level)
+        s.level += 1
+        levelStats(player, true)
     end
-    sendState(player)
+    publish(player)
 end
 
-local function savePlayer(player)
-    local state = playerState[player]
-    if not state then return end
-    local payload = {
-        version = 1,
-        level = state.level,
-        xp = state.xp,
-        checkpoint = state.checkpoint,
-    }
+local function save(player)
+    local s = states[player]
+    if not s then return end
+    local data = {version = 2, level = s.level, xp = s.xp, checkpoint = s.checkpoint}
     local ok, err = pcall(function()
-        Store:SetAsync("player_" .. player.UserId, payload)
+        Store:UpdateAsync("p_" .. player.UserId, function()
+            return data
+        end)
     end)
-    if not ok then
-        warn("[ShadowRealms] Save failed for " .. player.Name .. ": " .. tostring(err))
-    end
+    if not ok then warn("[ShadowRealms] Save error:", player.UserId, err) end
 end
 
-local function loadPlayer(player)
-    local data
-    local ok, result = pcall(function()
-        return Store:GetAsync("player_" .. player.UserId)
-    end)
-    if ok and type(result) == "table" and result.version == 1 then
-        data = result
-    elseif not ok then
-        warn("[ShadowRealms] Load failed for " .. player.Name .. ": " .. tostring(result))
-    end
-    return data or {}
+local function load(player)
+    local ok, data = pcall(function() return Store:GetAsync("p_" .. player.UserId) end)
+    if not ok then warn("[ShadowRealms] Load error:", player.UserId, data) end
+    if ok and type(data) == "table" and data.version == 2 then return data end
+    return {}
 end
 
-local function findCheckpoint(name)
-    if not name then return nil end
-    local folder = Workspace:FindFirstChild("ShadowRealmsWorld")
-    local checkpoints = folder and folder:FindFirstChild("Checkpoints")
-    return checkpoints and checkpoints:FindFirstChild(name, true)
+local function makePart(parent, name, size, pos, color, material)
+    local p = Instance.new("Part")
+    p.Name, p.Size, p.Position = name, size, pos
+    p.Anchored = true
+    p.Color = color
+    p.Material = material or Enum.Material.Slate
+    p.TopSurface = Enum.SurfaceType.Smooth
+    p.BottomSurface = Enum.SurfaceType.Smooth
+    p.Parent = parent
+    return p
 end
 
-local function moveToCheckpoint(player, character)
-    local state = playerState[player]
-    if not state then return end
-    local checkpoint = findCheckpoint(state.checkpoint)
-    if checkpoint and checkpoint:IsA("BasePart") then
-        character:PivotTo(checkpoint.CFrame + Vector3.new(0, 4, 0))
-    end
-end
-
-local function makePart(parent, name, size, position, color, material)
-    local part = Instance.new("Part")
-    part.Name = name
-    part.Size = size
-    part.Position = position
-    part.Anchored = true
-    part.Color = color
-    part.Material = material or Enum.Material.Slate
-    part.TopSurface = Enum.SurfaceType.Smooth
-    part.BottomSurface = Enum.SurfaceType.Smooth
-    part.Parent = parent
-    return part
-end
-
-local function createTestWorld()
+local function buildTestWorld()
     if Workspace:FindFirstChild("ShadowRealmsWorld") then return end
     local world = Instance.new("Folder")
     world.Name = "ShadowRealmsWorld"
@@ -151,7 +103,6 @@ local function createTestWorld()
     local checkpoints = Instance.new("Folder")
     checkpoints.Name = "Checkpoints"
     checkpoints.Parent = world
-
     local cp = makePart(checkpoints, "Checkpoint_1", Vector3.new(8, 1, 8),
         Vector3.new(0, 0.5, 0), Color3.fromRGB(255, 170, 65), Enum.Material.Neon)
     cp:SetAttribute("CheckpointId", "Checkpoint_1")
@@ -159,26 +110,39 @@ local function createTestWorld()
     local spawns = Instance.new("Folder")
     spawns.Name = "EnemySpawns"
     spawns.Parent = world
-    local spawn = makePart(spawns, "EnemySpawn", Vector3.new(2, 1, 2),
-        Vector3.new(22, 0.5, -12), Color3.fromRGB(120, 35, 35), Enum.Material.Neon)
-    spawn.Transparency = 1
-    spawn.CanCollide = false
-
-    local bossSpawn = makePart(spawns, "BossSpawn", Vector3.new(2, 1, 2),
-        Vector3.new(-42, 0.5, -42), Color3.fromRGB(120, 35, 35), Enum.Material.Neon)
-    bossSpawn.Transparency = 1
-    bossSpawn.CanCollide = false
+    for name, pos in pairs({
+        EnemySpawn = Vector3.new(22, 0.5, -12),
+        BossSpawn = Vector3.new(-42, 0.5, -42),
+    }) do
+        local marker = makePart(spawns, name, Vector3.new(2, 1, 2), pos,
+            Color3.fromRGB(120, 35, 35), Enum.Material.Neon)
+        marker.Transparency, marker.CanCollide = 1, false
+    end
 end
 
-local function createEnemyModel(position, boss)
-    local settings = boss and Config.Enemies.Boss or Config.Enemies.Basic
+local function checkpointPart(name)
+    local world = Workspace:FindFirstChild("ShadowRealmsWorld")
+    local folder = world and world:FindFirstChild("Checkpoints")
+    local part = folder and folder:FindFirstChild(name, true)
+    return part and part:IsA("BasePart") and part or nil
+end
+
+local function placeAtCheckpoint(player, character)
+    local s = states[player]
+    local cp = s and checkpointPart(s.checkpoint)
+    if cp then character:PivotTo(cp.CFrame + Vector3.new(0, 4, 0)) end
+end
+
+local function createEnemy(position, boss)
+    local settings = boss and Config.Enemies.AshenWarden or Config.Enemies.Hollow
     local model = Instance.new("Model")
     model.Name = settings.Name
 
+    -- Simple welded humanoid rig for the prototype. Replace with an authored rig later.
     local root = Instance.new("Part")
     root.Name = "HumanoidRootPart"
-    root.Size = boss and Vector3.new(4, 5, 3) or Vector3.new(2, 3, 2)
-    root.Position = position + Vector3.new(0, boss and 3 or 2, 0)
+    root.Size = settings.Size
+    root.Position = position + Vector3.new(0, settings.Size.Y / 2 + 0.5, 0)
     root.Color = boss and Color3.fromRGB(75, 35, 35) or Color3.fromRGB(65, 65, 75)
     root.Material = Enum.Material.Slate
     root.Anchored = false
@@ -189,7 +153,7 @@ local function createEnemyModel(position, boss)
     head.Name = "Head"
     head.Shape = Enum.PartType.Ball
     head.Size = boss and Vector3.new(2.5, 2.5, 2.5) or Vector3.new(1.5, 1.5, 1.5)
-    head.Position = root.Position + Vector3.new(0, boss and 3.2 or 2, 0)
+    head.Position = root.Position + Vector3.new(0, settings.Size.Y / 2 + 0.8, 0)
     head.Color = Color3.fromRGB(150, 65, 55)
     head.Material = Enum.Material.Slate
     head.Anchored = false
@@ -197,13 +161,10 @@ local function createEnemyModel(position, boss)
     head.Parent = model
 
     local weld = Instance.new("WeldConstraint")
-    weld.Part0 = root
-    weld.Part1 = head
-    weld.Parent = root
+    weld.Part0, weld.Part1, weld.Parent = root, head, root
 
     local humanoid = Instance.new("Humanoid")
-    humanoid.MaxHealth = settings.MaxHealth
-    humanoid.Health = settings.MaxHealth
+    humanoid.MaxHealth, humanoid.Health = settings.MaxHealth, settings.MaxHealth
     humanoid.WalkSpeed = settings.WalkSpeed
     humanoid.DisplayName = settings.Name
     humanoid.Parent = model
@@ -216,56 +177,57 @@ local function createEnemyModel(position, boss)
     return model, settings
 end
 
-local function spawnEnemy(spawnPart, boss)
-    local model, settings = createEnemyModel(spawnPart.Position, boss)
-    local humanoid = model:FindFirstChildOfClass("Humanoid")
-    local root = model.PrimaryPart
-    local record = {model = model, settings = settings, boss = boss, alive = true}
-    enemyRecords[model] = record
+local function tagAttacker(humanoid, player)
+    local old = humanoid:FindFirstChild("creator")
+    if old then old:Destroy() end
+    local tag = Instance.new("ObjectValue")
+    tag.Name, tag.Value, tag.Parent = "creator", player, humanoid
+    Debris:AddItem(tag, 3)
+end
+
+local function spawnEnemy(marker, boss)
+    local model, settings = createEnemy(marker.Position, boss)
+    local humanoid, root = model:FindFirstChildOfClass("Humanoid"), model.PrimaryPart
+    local record = {alive = true, settings = settings, boss = boss}
+    enemies[model] = record
 
     humanoid.Died:Connect(function()
         if not record.alive then return end
         record.alive = false
-        local creator = humanoid:FindFirstChild("creator")
-        if creator and creator.Value and creator.Value:IsA("Player") then
-            awardXP(creator.Value, settings.XPReward)
-        end
+        local tag = humanoid:FindFirstChild("creator")
+        if tag and tag.Value and tag.Value:IsA("Player") then giveXP(tag.Value, settings.XPReward) end
         task.delay(3, function()
             if model.Parent then model:Destroy() end
             task.delay(settings.RespawnSeconds, function()
-                if spawnPart.Parent then spawnEnemy(spawnPart, boss) end
+                if marker.Parent then spawnEnemy(marker, boss) end
             end)
         end)
     end)
 
     task.spawn(function()
-        local lastAttack = 0
+        local lastHit = 0
         while model.Parent and humanoid.Health > 0 do
-            local nearest, nearestDistance
+            local target, targetRoot, distance
             for _, player in ipairs(Players:GetPlayers()) do
-                local character = player.Character
-                local targetHumanoid = character and character:FindFirstChildOfClass("Humanoid")
-                local targetRoot = character and character:FindFirstChild("HumanoidRootPart")
-                if targetHumanoid and targetRoot and targetHumanoid.Health > 0 then
-                    local distance = (targetRoot.Position - root.Position).Magnitude
-                    if distance <= settings.DetectionRange and (not nearestDistance or distance < nearestDistance) then
-                        nearest, nearestDistance = player, distance
+                local char = player.Character
+                local h = char and char:FindFirstChildOfClass("Humanoid")
+                local r = char and char:FindFirstChild("HumanoidRootPart")
+                if h and r and h.Health > 0 then
+                    local d = (r.Position - root.Position).Magnitude
+                    if d <= settings.DetectionRange and (not distance or d < distance) then
+                        target, targetRoot, distance = player, r, d
                     end
                 end
             end
-
-            if nearest and nearest.Character then
-                local targetRoot = nearest.Character:FindFirstChild("HumanoidRootPart")
-                local targetHumanoid = nearest.Character:FindFirstChildOfClass("Humanoid")
-                if targetRoot and targetHumanoid then
-                    if nearestDistance > settings.AttackRange then
-                        humanoid:MoveTo(targetRoot.Position)
-                    elseif os.clock() - lastAttack >= settings.AttackCooldown then
-                        lastAttack = os.clock()
-                        local targetState = playerState[nearest]
-                        if targetState and os.clock() >= (targetState.invulnerableUntil or 0) then
-                            targetHumanoid:TakeDamage(settings.Damage)
-                        end
+            if target and targetRoot then
+                if distance > settings.AttackRange then
+                    humanoid:MoveTo(targetRoot.Position)
+                elseif os.clock() - lastHit >= settings.AttackCooldown then
+                    lastHit = os.clock()
+                    local s = states[target]
+                    if s and os.clock() >= (s.invulnerableUntil or 0) then
+                        local targetHumanoid = target.Character and target.Character:FindFirstChildOfClass("Humanoid")
+                        if targetHumanoid then targetHumanoid:TakeDamage(settings.Damage) end
                     end
                 end
             end
@@ -274,109 +236,84 @@ local function spawnEnemy(spawnPart, boss)
     end)
 end
 
-local function tagCreator(humanoid, player)
-    local old = humanoid:FindFirstChild("creator")
-    if old then old:Destroy() end
-    local tag = Instance.new("ObjectValue")
-    tag.Name = "creator"
-    tag.Value = player
-    tag.Parent = humanoid
-    game:GetService("Debris"):AddItem(tag, 2)
-end
-
-local function performAttack(player)
-    local state = playerState[player]
-    local character = player.Character
-    if not state or not character or not state.humanoid or state.humanoid.Health <= 0 then return end
+local function attack(player)
+    local s, char = states[player], player.Character
+    if not s or not char or not s.humanoid or s.humanoid.Health <= 0 then return end
     local now = os.clock()
-    if now - state.lastAttack < Config.Combat.AttackCooldown then return end
-    if state.stamina < Config.Combat.AttackStaminaCost then return end
-
-    state.lastAttack = now
-    state.stamina -= Config.Combat.AttackStaminaCost
-    state.lastStaminaUse = now
-
-    local root = character:FindFirstChild("HumanoidRootPart")
+    if now - s.lastAttack < Config.Combat.AttackCooldown or s.stamina < Config.Combat.AttackStaminaCost then return end
+    local root = char:FindFirstChild("HumanoidRootPart")
     if not root then return end
-    local halfAngle = math.rad(Config.Combat.AttackAngleDegrees / 2)
 
-    for model, record in pairs(enemyRecords) do
-        local humanoid = model:FindFirstChildOfClass("Humanoid")
-        local enemyRoot = model.PrimaryPart
-        if record.alive and humanoid and humanoid.Health > 0 and enemyRoot then
+    s.lastAttack, s.lastStaminaUse = now, now
+    s.stamina -= Config.Combat.AttackStaminaCost
+    local minDot = math.cos(math.rad(Config.Combat.AttackAngleDegrees / 2))
+    for model, record in pairs(enemies) do
+        local h, enemyRoot = model:FindFirstChildOfClass("Humanoid"), model.PrimaryPart
+        if record.alive and h and h.Health > 0 and enemyRoot then
             local offset = enemyRoot.Position - root.Position
-            local distance = offset.Magnitude
-            if distance <= Config.Combat.AttackRange and distance > 0 then
-                local dot = root.CFrame.LookVector:Dot(offset.Unit)
-                if dot >= math.cos(halfAngle) then
-                    tagCreator(humanoid, player)
-                    humanoid:TakeDamage(Config.Combat.AttackDamage)
-                end
+            if offset.Magnitude <= Config.Combat.AttackRange and offset.Magnitude > 0
+                and root.CFrame.LookVector:Dot(offset.Unit) >= minDot then
+                tagAttacker(h, player)
+                h:TakeDamage(Config.Combat.AttackDamage)
             end
         end
     end
-    sendState(player)
+    publish(player)
 end
 
-local function performDodge(player)
-    local state = playerState[player]
-    local character = player.Character
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    if not state or not root or not state.humanoid or state.humanoid.Health <= 0 then return end
+local function dodge(player)
+    local s = states[player]
+    local char = player.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not s or not root or not s.humanoid or s.humanoid.Health <= 0 then return end
     local now = os.clock()
-    if now - state.lastDodge < Config.Combat.DodgeCooldown then return end
-    if state.stamina < Config.Combat.DodgeStaminaCost then return end
+    if now - s.lastDodge < Config.Combat.DodgeCooldown or s.stamina < Config.Combat.DodgeStaminaCost then return end
 
-    state.lastDodge = now
-    state.lastStaminaUse = now
-    state.stamina -= Config.Combat.DodgeStaminaCost
-    state.invulnerableUntil = now + Config.Combat.DodgeDuration
-    local direction = state.humanoid.MoveDirection
+    s.lastDodge, s.lastStaminaUse = now, now
+    s.stamina -= Config.Combat.DodgeStaminaCost
+    s.invulnerableUntil = now + Config.Combat.DodgeDuration
+    local direction = s.humanoid.MoveDirection
     if direction.Magnitude < 0.1 then direction = root.CFrame.LookVector end
-    direction = Vector3.new(direction.X, 0, direction.Z).Unit
-    root.AssemblyLinearVelocity = Vector3.new(direction.X * Config.Combat.DodgeSpeed,
-        root.AssemblyLinearVelocity.Y, direction.Z * Config.Combat.DodgeSpeed)
-    sendState(player)
+    direction = Vector3.new(direction.X, 0, direction.Z)
+    if direction.Magnitude > 0 then
+        direction = direction.Unit
+        root.AssemblyLinearVelocity = Vector3.new(direction.X * Config.Combat.DodgeSpeed,
+            root.AssemblyLinearVelocity.Y, direction.Z * Config.Combat.DodgeSpeed)
+    end
+    publish(player)
 end
 
-local function restAtCheckpoint(player)
-    local state = playerState[player]
-    if not state then return end
-    local checkpoint = findCheckpoint(state.checkpoint)
+local function rest(player)
+    local s = states[player]
+    local cp = s and checkpointPart(s.checkpoint)
     local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
-    if not checkpoint or not root or (root.Position - checkpoint.Position).Magnitude > 14 then return end
-    if state.humanoid then state.humanoid.Health = state.humanoid.MaxHealth end
-    state.stamina = maxStaminaFor(state.level)
-    -- Resting revives enemies in the area by design; the normal spawn loop handles respawns.
-    sendState(player)
-    savePlayer(player)
+    if not s or not cp or not root or (root.Position - cp.Position).Magnitude > 14 then return end
+    if s.humanoid then s.humanoid.Health = s.humanoid.MaxHealth end
+    s.stamina = maxSP(s.level)
+    publish(player)
+    task.spawn(save, player)
 end
 
 ActionRemote.OnServerEvent:Connect(function(player, action)
-    if type(action) ~= "string" then return end
-    if action == "Attack" then
-        performAttack(player)
-    elseif action == "Dodge" then
-        performDodge(player)
-    elseif action == "Rest" then
-        restAtCheckpoint(player)
-    end
+    if action == "Attack" then attack(player)
+    elseif action == "Dodge" then dodge(player)
+    elseif action == "Rest" then rest(player) end
 end)
 
-local function setupCheckpoints()
+local function connectCheckpoints()
     local world = Workspace:FindFirstChild("ShadowRealmsWorld")
     local folder = world and world:FindFirstChild("Checkpoints")
     if not folder then return end
     for _, part in ipairs(folder:GetDescendants()) do
         if part:IsA("BasePart") then
             part.Touched:Connect(function(hit)
-                local character = hit:FindFirstAncestorOfClass("Model")
-                local player = character and Players:GetPlayerFromCharacter(character)
-                local state = player and playerState[player]
-                if state then
-                    state.checkpoint = part.Name
-                    sendState(player)
-                    savePlayer(player)
+                local char = hit:FindFirstAncestorOfClass("Model")
+                local player = char and Players:GetPlayerFromCharacter(char)
+                local s = player and states[player]
+                if s and s.checkpoint ~= part.Name then
+                    s.checkpoint = part.Name
+                    publish(player)
+                    task.spawn(save, player)
                 end
             end)
         end
@@ -384,85 +321,65 @@ local function setupCheckpoints()
 end
 
 local function setupPlayer(player)
-    local saved = loadPlayer(player)
-    playerState[player] = {
-        level = math.max(1, tonumber(saved.level) or Config.Player.StartingLevel),
-        xp = math.max(0, tonumber(saved.xp) or Config.Player.StartingXP),
-        checkpoint = type(saved.checkpoint) == "string" and saved.checkpoint or "Checkpoint_1",
+    local data = load(player)
+    states[player] = {
+        level = math.max(1, tonumber(data.level) or 1),
+        xp = math.max(0, tonumber(data.xp) or 0),
+        checkpoint = type(data.checkpoint) == "string" and data.checkpoint or "Checkpoint_1",
         stamina = Config.Player.BaseMaxStamina,
-        lastAttack = 0,
-        lastDodge = 0,
-        lastStaminaUse = 0,
-        invulnerableUntil = 0,
+        lastAttack = 0, lastDodge = 0, lastStaminaUse = 0, invulnerableUntil = 0,
     }
-
     player.CharacterAdded:Connect(function(character)
-        local state = playerState[player]
+        local s = states[player]
         local humanoid = character:WaitForChild("Humanoid")
-        state.humanoid = humanoid
-        applyLevelStats(player, true)
-        task.wait(0.15)
-        moveToCheckpoint(player, character)
-        humanoid.Died:Connect(function()
-            task.wait(Players.RespawnTime)
-            if player.Parent then
-                -- Roblox respawns automatically; the next CharacterAdded handles checkpoint placement.
-            end
-        end)
-        sendState(player)
+        s.humanoid = humanoid
+        levelStats(player, true)
+        task.wait(0.2)
+        placeAtCheckpoint(player, character)
+        publish(player)
     end)
     if player.Character then
         task.spawn(function()
-            local humanoid = player.Character:WaitForChild("Humanoid")
-            playerState[player].humanoid = humanoid
-            applyLevelStats(player, true)
-            moveToCheckpoint(player, player.Character)
-            sendState(player)
+            local h = player.Character:WaitForChild("Humanoid")
+            states[player].humanoid = h
+            levelStats(player, true)
+            placeAtCheckpoint(player, player.Character)
+            publish(player)
         end)
     end
 end
 
-createTestWorld()
-setupCheckpoints()
+buildTestWorld()
+connectCheckpoints()
 
 local world = Workspace:FindFirstChild("ShadowRealmsWorld")
-local spawns = world and world:FindFirstChild("EnemySpawns")
-if spawns then
-    for _, marker in ipairs(spawns:GetChildren()) do
-        if marker:IsA("BasePart") then
-            spawnEnemy(marker, marker.Name == "BossSpawn")
-        end
+local spawnFolder = world and world:FindFirstChild("EnemySpawns")
+if spawnFolder then
+    for _, marker in ipairs(spawnFolder:GetChildren()) do
+        if marker:IsA("BasePart") then spawnEnemy(marker, marker.Name == "BossSpawn") end
     end
 end
 
 Players.PlayerAdded:Connect(setupPlayer)
 Players.PlayerRemoving:Connect(function(player)
-    savePlayer(player)
-    playerState[player] = nil
-    lastSave[player] = nil
+    save(player)
+    states[player], saveClock[player] = nil, nil
 end)
+for _, player in ipairs(Players:GetPlayers()) do task.spawn(setupPlayer, player) end
 
-for _, player in ipairs(Players:GetPlayers()) do
-    task.spawn(setupPlayer, player)
-end
-
--- Stamina regeneration and periodic saving.
 RunService.Heartbeat:Connect(function(dt)
-    for player, state in pairs(playerState) do
-        if state.humanoid and state.humanoid.Health > 0
-            and os.clock() - state.lastStaminaUse >= Config.Player.StaminaRegenDelay then
-            state.stamina = math.min(maxStaminaFor(state.level),
-                state.stamina + Config.Player.StaminaRegenPerSecond * dt)
+    for player, s in pairs(states) do
+        if s.humanoid and s.humanoid.Health > 0
+            and os.clock() - s.lastStaminaUse >= Config.Player.StaminaRegenDelay then
+            s.stamina = math.min(maxSP(s.level), s.stamina + Config.Player.StaminaRegenPerSecond * dt)
         end
-        if os.clock() - (lastSave[player] or 0) >= 90 then
-            lastSave[player] = os.clock()
-            task.spawn(savePlayer, player)
+        if os.clock() - (saveClock[player] or 0) >= 90 then
+            saveClock[player] = os.clock()
+            task.spawn(save, player)
         end
     end
 end)
 
 game:BindToClose(function()
-    for _, player in ipairs(Players:GetPlayers()) do
-        savePlayer(player)
-    end
+    for _, player in ipairs(Players:GetPlayers()) do save(player) end
 end)

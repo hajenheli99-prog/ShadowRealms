@@ -1,4 +1,4 @@
--- Shadow Realms client HUD and input. Server validates every requested action.
+-- Shadow Realms HUD and input. The server validates every action request.
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
@@ -13,32 +13,27 @@ gui.Name = "ShadowRealmsHUD"
 gui.ResetOnSpawn = false
 gui.Parent = player:WaitForChild("PlayerGui")
 
-local function makeLabel(name, size, position, text, textSize)
-    local label = Instance.new("TextLabel")
-    label.Name = name
-    label.Size = size
-    label.Position = position
-    label.BackgroundColor3 = Color3.fromRGB(22, 20, 25)
-    label.BackgroundTransparency = 0.15
-    label.BorderSizePixel = 0
-    label.TextColor3 = Color3.fromRGB(245, 235, 220)
-    label.Font = Enum.Font.GothamBold
-    label.TextSize = textSize or 16
-    label.Text = text
-    label.Parent = gui
+local function label(name, size, pos, text, fontSize)
+    local item = Instance.new("TextLabel")
+    item.Name, item.Size, item.Position = name, size, pos
+    item.BackgroundColor3 = Color3.fromRGB(22, 20, 25)
+    item.BackgroundTransparency = 0.15
+    item.BorderSizePixel = 0
+    item.TextColor3 = Color3.fromRGB(245, 235, 220)
+    item.Font = Enum.Font.GothamBold
+    item.TextSize, item.Text = fontSize or 15, text
+    item.Parent = gui
     local corner = Instance.new("UICorner")
     corner.CornerRadius = UDim.new(0, 8)
-    corner.Parent = label
-    return label
+    corner.Parent = item
+    return item
 end
 
-local function makeBar(name, position, color)
-    local back = makeLabel(name .. "Back", UDim2.fromOffset(250, 18), position, "", 12)
+local function bar(name, pos, color)
+    local back = label(name .. "Bar", UDim2.fromOffset(250, 19), pos, "", 12)
     back.BackgroundColor3 = Color3.fromRGB(45, 40, 45)
     local fill = Instance.new("Frame")
-    fill.Name = "Fill"
-    fill.Size = UDim2.fromScale(1, 1)
-    fill.BackgroundColor3 = color
+    fill.Name, fill.Size, fill.BackgroundColor3 = "Fill", UDim2.fromScale(1, 1), color
     fill.BorderSizePixel = 0
     fill.Parent = back
     local corner = Instance.new("UICorner")
@@ -47,59 +42,41 @@ local function makeBar(name, position, color)
     local text = Instance.new("TextLabel")
     text.BackgroundTransparency = 1
     text.Size = UDim2.fromScale(1, 1)
-    text.Font = Enum.Font.GothamBold
-    text.TextSize = 12
-    text.TextColor3 = Color3.new(1, 1, 1)
-    text.Text = name
+    text.Font, text.TextSize = Enum.Font.GothamBold, 12
+    text.TextColor3, text.Text = Color3.new(1, 1, 1), name
     text.Parent = back
     return fill, text
 end
 
-local title = makeLabel("Title", UDim2.fromOffset(250, 34), UDim2.fromOffset(18, 18),
-    "SHADOW REALMS", 18)
+local title = label("Title", UDim2.fromOffset(250, 34), UDim2.fromOffset(18, 18), "SHADOW REALMS", 18)
 title.TextColor3 = Color3.fromRGB(255, 190, 110)
-
-local levelLabel = makeLabel("Level", UDim2.fromOffset(250, 26), UDim2.fromOffset(18, 58),
-    "Level 1  •  0 / 100 XP", 14)
-local healthFill, healthText = makeBar("Health", UDim2.fromOffset(18, 92), Color3.fromRGB(160, 45, 48))
-local staminaFill, staminaText = makeBar("Stamina", UDim2.fromOffset(18, 116), Color3.fromRGB(190, 155, 65))
-
-local hint = makeLabel("Hint", UDim2.fromOffset(310, 30), UDim2.new(0.5, -155, 1, -48),
+local level = label("Level", UDim2.fromOffset(250, 26), UDim2.fromOffset(18, 58), "Level 1  •  0 / 100 XP", 14)
+local hpFill, hpText = bar("HEALTH", UDim2.fromOffset(18, 92), Color3.fromRGB(160, 45, 48))
+local spFill, spText = bar("STAMINA", UDim2.fromOffset(18, 116), Color3.fromRGB(190, 155, 65))
+label("ControlsHint", UDim2.fromOffset(310, 30), UDim2.new(0.5, -155, 1, -48),
     "LMB: Attack    Q: Dodge    R: Rest", 13)
-hint.BackgroundTransparency = 0.25
 
-local buttonHolder = Instance.new("Frame")
-buttonHolder.Name = "MobileControls"
-buttonHolder.Size = UDim2.fromOffset(190, 112)
-buttonHolder.Position = UDim2.new(1, -205, 1, -135)
-buttonHolder.BackgroundTransparency = 1
-buttonHolder.Parent = gui
+local mobile = Instance.new("Frame")
+mobile.Name, mobile.Size = "MobileControls", UDim2.fromOffset(190, 112)
+mobile.Position, mobile.BackgroundTransparency = UDim2.new(1, -205, 1, -135), 1
+mobile.Parent = gui
 
-local function mobileButton(text, position, action)
-    local button = Instance.new("TextButton")
-    button.Size = UDim2.fromOffset(88, 48)
-    button.Position = position
-    button.BackgroundColor3 = Color3.fromRGB(55, 45, 45)
-    button.TextColor3 = Color3.fromRGB(255, 240, 220)
-    button.Font = Enum.Font.GothamBold
-    button.TextSize = 14
-    button.Text = text
-    button.Parent = buttonHolder
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 10)
-    corner.Parent = button
-    button.Activated:Connect(function()
-        ActionRemote:FireServer(action)
-    end)
+local function addButton(text, pos, action)
+    local b = Instance.new("TextButton")
+    b.Size, b.Position = UDim2.fromOffset(88, 48), pos
+    b.BackgroundColor3, b.TextColor3 = Color3.fromRGB(55, 45, 45), Color3.fromRGB(255, 240, 220)
+    b.Font, b.TextSize, b.Text = Enum.Font.GothamBold, 14, text
+    b.Parent = mobile
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 10)
+    c.Parent = b
+    b.Activated:Connect(function() ActionRemote:FireServer(action) end)
 end
 
-mobileButton("ATTACK", UDim2.fromOffset(0, 0), "Attack")
-mobileButton("DODGE", UDim2.fromOffset(96, 0), "Dodge")
-mobileButton("REST", UDim2.fromOffset(48, 56), "Rest")
-
-if not UserInputService.TouchEnabled then
-    buttonHolder.Visible = false
-end
+addButton("ATTACK", UDim2.fromOffset(0, 0), "Attack")
+addButton("DODGE", UDim2.fromOffset(96, 0), "Dodge")
+addButton("REST", UDim2.fromOffset(48, 56), "Rest")
+if not UserInputService.TouchEnabled then mobile.Visible = false end
 
 UserInputService.InputBegan:Connect(function(input, processed)
     if processed then return end
@@ -112,15 +89,12 @@ UserInputService.InputBegan:Connect(function(input, processed)
     end
 end)
 
-StateRemote.OnClientEvent:Connect(function(state)
-    if type(state) ~= "table" then return end
-    levelLabel.Text = string.format("Level %d  •  %d / %d XP",
-        state.level or 1, state.xp or 0, state.xpNeeded or 100)
-
-    local healthRatio = math.clamp((state.health or 0) / math.max(state.maxHealth or 1, 1), 0, 1)
-    local staminaRatio = math.clamp((state.stamina or 0) / math.max(state.maxStamina or 1, 1), 0, 1)
-    healthFill.Size = UDim2.fromScale(healthRatio, 1)
-    staminaFill.Size = UDim2.fromScale(staminaRatio, 1)
-    healthText.Text = string.format("HEALTH  %d / %d", math.floor(state.health or 0), state.maxHealth or 0)
-    staminaText.Text = string.format("STAMINA  %d / %d", math.floor(state.stamina or 0), state.maxStamina or 0)
+StateRemote.OnClientEvent:Connect(function(s)
+    if type(s) ~= "table" then return end
+    level.Text = string.format("Level %d  •  %d / %d XP", s.level or 1, s.xp or 0, s.xpNeeded or 100)
+    local h = math.clamp((s.health or 0) / math.max(s.maxHealth or 1, 1), 0, 1)
+    local stamina = math.clamp((s.stamina or 0) / math.max(s.maxStamina or 1, 1), 0, 1)
+    hpFill.Size, spFill.Size = UDim2.fromScale(h, 1), UDim2.fromScale(stamina, 1)
+    hpText.Text = string.format("HEALTH  %d / %d", math.floor(s.health or 0), s.maxHealth or 0)
+    spText.Text = string.format("STAMINA  %d / %d", math.floor(s.stamina or 0), s.maxStamina or 0)
 end)
