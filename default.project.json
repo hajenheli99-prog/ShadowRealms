@@ -1,0 +1,23 @@
+{
+  "name": "ShadowRealms",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "ShadowRealms": {
+        "$path": "src/ReplicatedStorage/ShadowRealms"
+      }
+    },
+    "ServerScriptService": {
+      "ShadowRealmsServer": {
+        "$path": "src/ServerScriptService/ShadowRealmsServer.server.lua"
+      }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "ShadowRealmsClient": {
+          "$path": "src/StarterPlayer/StarterPlayerScripts/ShadowRealmsClient.client.lua"
+        }
+      }
+    }
+  }
+}
